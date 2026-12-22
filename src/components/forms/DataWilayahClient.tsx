@@ -1,16 +1,29 @@
 "use client";
 
-import { useState, useMemo } from "react";
+import { useState, useEffect, useCallback } from "react";
+import { useRouter } from "next/navigation";
 import { createClient } from "@/lib/supabase/client";
 import { WilayahTPS } from "@/types";
 import { Card } from "@/components/ui/Card";
 import Button from "@/components/ui/Button";
 import Input from "@/components/ui/Input";
-import { Upload, Plus, Trash2, Search, MapPin } from "lucide-react";
+import {
+  Upload,
+  Plus,
+  Trash2,
+  Search,
+  MapPin,
+  ChevronLeft,
+  ChevronRight,
+} from "lucide-react";
 import * as XLSX from "xlsx";
 
 interface Props {
   initialRows: WilayahTPS[];
+  total: number;
+  page: number;
+  pageSize: number;
+  initialQuery: string;
 }
 
 const EMPTY_FORM = {
@@ -23,40 +36,62 @@ const EMPTY_FORM = {
   alamat: "",
 };
 
-export default function DataWilayahClient({ initialRows }: Props) {
+export default function DataWilayahClient({
+  initialRows,
+  total,
+  page,
+  pageSize,
+  initialQuery,
+}: Props) {
+  const router = useRouter();
   const supabase = createClient();
+
   const [rows, setRows] = useState<WilayahTPS[]>(initialRows);
+  const [totalCount, setTotalCount] = useState(total);
+  const [draft, setDraft] = useState(initialQuery);
+  const [query, setQuery] = useState(initialQuery);
   const [loadingImport, setLoadingImport] = useState(false);
   const [showForm, setShowForm] = useState(false);
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
   const [result, setResult] = useState<{ success: number; errors: string[] } | null>(null);
-  const [query, setQuery] = useState("");
   const [form, setForm] = useState(EMPTY_FORM);
 
-  const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    if (!q) return rows;
-    return rows.filter((r) =>
-      [r.kecamatan, r.kelurahan, r.rw, r.rt, r.tps, r.nama_tps || "", r.alamat || ""]
-        .join(" ")
-        .toLowerCase()
-        .includes(q)
-    );
-  }, [rows, query]);
+  // Sinkronkan hasil dari server (setelah refresh / pencarian / pindah halaman)
+  useEffect(() => {
+    setRows(initialRows);
+    setTotalCount(total);
+  }, [initialRows, total]);
 
-  const refresh = async () => {
-    const { data } = await supabase
-      .from("wilayah_tps")
-      .select("*")
-      .order("kecamatan")
-      .order("kelurahan")
-      .order("rw")
-      .order("rt")
-      .order("tps");
-    if (data) setRows(data as WilayahTPS[]);
+  const totalPages = Math.max(1, Math.ceil(totalCount / pageSize));
+
+  const buildHref = useCallback(
+    (pageNum: number, qVal: string) => {
+      const params = new URLSearchParams();
+      if (qVal.trim()) params.set("q", qVal.trim());
+      params.set("page", String(pageNum));
+      return `/data-wilayah?${params.toString()}`;
+    },
+    []
+  );
+
+  // Pencarian: kirim ke server setelah berhenti mengetik (debounce 350ms)
+  useEffect(() => {
+    if (draft === query) return;
+    const t = setTimeout(() => {
+      setQuery(draft);
+      router.push(buildHref(1, draft));
+    }, 350);
+    return () => clearTimeout(t);
+  }, [draft, query, router, buildHref]);
+
+  const goToPage = (pageNum: number) => {
+    if (pageNum < 1 || pageNum > totalPages) return;
+    router.push(buildHref(pageNum, query));
   };
+
+  const reload = () => router.refresh();
 
   const handleImport = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -71,7 +106,7 @@ export default function DataWilayahClient({ initialRows }: Props) {
       const sheet = workbook.Sheets[workbook.SheetNames[0]];
       const records = XLSX.utils.sheet_to_json<Record<string, unknown>>(sheet);
 
-      let success = 0;
+      const payloads: Array<Record<string, unknown>> = [];
       const errors: string[] = [];
 
       for (const row of records) {
@@ -89,24 +124,28 @@ export default function DataWilayahClient({ initialRows }: Props) {
             errors.push("Baris dilewati: kecamatan, kelurahan, RW, RT, dan TPS wajib diisi");
             continue;
           }
+          payloads.push({ kecamatan, kelurahan, rw, rt, tps, nama_tps, alamat });
+        } catch {
+          errors.push("Sebuah baris tidak terbaca dan dilewati");
+        }
+      }
 
-          const { error: upsertErr } = await supabase.from("wilayah_tps").upsert(
-            { kecamatan, kelurahan, rw, rt, tps, nama_tps, alamat },
-            { onConflict: "kecamatan,kelurahan,rw,rt,tps" }
-          );
-
-          if (upsertErr) {
-            errors.push(`Gagal ${kecamatan} / ${tps}: ${upsertErr.message}`);
-          } else {
-            success++;
-          }
-        } catch (err: any) {
-          errors.push(err.message || "Error tidak diketahui");
+      let success = 0;
+      // Kirim dalam batch 100 baris supaya tidak lama menggantung / timeout
+      for (let i = 0; i < payloads.length; i += 100) {
+        const chunk = payloads.slice(i, i + 100);
+        const { error: upsertErr } = await supabase
+          .from("wilayah_tps")
+          .upsert(chunk, { onConflict: "kecamatan,kelurahan,rw,rt,tps" });
+        if (upsertErr) {
+          errors.push(`Gagal batch ke-${Math.floor(i / 100) + 1}: ${upsertErr.message}`);
+        } else {
+          success += chunk.length;
         }
       }
 
       setResult({ success, errors: errors.slice(0, 10) });
-      refresh();
+      reload();
     } catch (err: any) {
       setError("Gagal membaca file: " + (err.message || "Error tidak diketahui"));
     }
@@ -137,23 +176,34 @@ export default function DataWilayahClient({ initialRows }: Props) {
       setMessage("TPS berhasil ditambahkan!");
       setForm(EMPTY_FORM);
       setShowForm(false);
-      refresh();
+      reload();
     }
     setSaving(false);
   };
 
   const handleDelete = async (row: WilayahTPS) => {
     if (!confirm(`Hapus TPS ${row.tps} (${row.kelurahan}, ${row.kecamatan})?`)) return;
+    const previous = rows;
+    setRows(rows.filter((r) => r.id !== row.id));
+    setTotalCount((n) => Math.max(0, n - 1));
     const { error: deleteErr } = await supabase
       .from("wilayah_tps")
       .delete()
       .eq("id", row.id);
     if (deleteErr) {
+      setRows(previous);
+      setTotalCount((n) => n + 1);
       setError("Gagal menghapus: " + deleteErr.message);
     } else {
-      refresh();
+      reload();
     }
   };
+
+  const startRow = totalCount === 0 ? 0 : (page - 1) * pageSize + 1;
+  const endRow = Math.min(page * pageSize, totalCount);
+  const subtitle = query
+    ? `${totalCount} hasil untuk "${query}"`
+    : `Halaman ${page} dari ${totalPages} • ${totalCount} wilayah total`;
 
   return (
     <div className="space-y-6">
@@ -187,7 +237,7 @@ export default function DataWilayahClient({ initialRows }: Props) {
           <label className="flex flex-col items-center justify-center gap-3 rounded-xl border-2 border-dashed border-slate-200 p-8 cursor-pointer hover:border-green-400 hover:bg-green-50/50 transition-colors">
             <Upload className="h-10 w-10 text-slate-400" />
             <span className="text-sm font-medium text-slate-600">
-              {loadingImport ? "Memproses..." : "Pilih file Excel/CSV wilayah"}
+              {loadingImport ? "Memproses... jangan tutup tab ini" : "Pilih file Excel/CSV wilayah"}
             </span>
             <span className="text-xs text-slate-400">
               Kolom: kecamatan, kelurahan, rw, rt, tps, nama_tps (opsional), alamat (opsional)
@@ -263,61 +313,97 @@ export default function DataWilayahClient({ initialRows }: Props) {
       )}
 
       {/* Daftar wilayah */}
-      <Card title="Daftar TPS" subtitle={`${filtered.length} dari ${rows.length} wilayah`}>
+      <Card title="Daftar TPS" subtitle={subtitle}>
         <div className="relative mb-4">
           <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
           <input
             type="text"
-            placeholder="Cari kecamatan / kelurahan / TPS..."
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
+            placeholder="Cari kecamatan / kelurahan / RT / RW / nomor TPS..."
+            value={draft}
+            onChange={(e) => setDraft(e.target.value)}
             className="w-full rounded-lg border border-slate-300 pl-9 pr-3 py-2 text-sm focus:border-green-500 focus:outline-none focus:ring-2 focus:ring-green-500/20"
           />
         </div>
 
-        {filtered.length === 0 ? (
-          <p className="text-center text-slate-400 py-8">Belum ada data wilayah</p>
+        {rows.length === 0 ? (
+          <p className="text-center text-slate-400 py-8">
+            {query
+              ? `Tidak ada TPS yang cocok dengan "${query}". Periksa penulisan di Data Wilayah.`
+              : "Belum ada data wilayah"}
+          </p>
         ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-sm">
-              <thead>
-                <tr className="border-b border-slate-100 text-left text-slate-500">
-                  <th className="pb-2 pr-3 font-medium">Kecamatan</th>
-                  <th className="pb-2 pr-3 font-medium">Kelurahan</th>
-                  <th className="pb-2 pr-3 font-medium">RW</th>
-                  <th className="pb-2 pr-3 font-medium">RT</th>
-                  <th className="pb-2 pr-3 font-medium">TPS</th>
-                  <th className="pb-2 pr-3 font-medium">Nama TPS</th>
-                  <th className="pb-2 pr-3 font-medium">Alamat</th>
-                  <th className="pb-2 font-medium text-right">Aksi</th>
-                </tr>
-              </thead>
-              <tbody>
-                {filtered.map((r) => (
-                  <tr key={r.id} className="border-b border-slate-50">
-                    <td className="py-2 pr-3 whitespace-nowrap">{r.kecamatan}</td>
-                    <td className="py-2 pr-3">{r.kelurahan}</td>
-                    <td className="py-2 pr-3">{r.rw}</td>
-                    <td className="py-2 pr-3">{r.rt}</td>
-                    <td className="py-2 pr-3 font-medium">{r.tps}</td>
-                    <td className="py-2 pr-3 text-xs text-slate-500">{r.nama_tps || "—"}</td>
-                    <td className="py-2 pr-3 text-xs text-slate-500 max-w-56 truncate">
-                      {r.alamat || "—"}
-                    </td>
-                    <td className="py-2 text-right">
-                      <button
-                        onClick={() => handleDelete(r)}
-                        className="inline-flex items-center gap-1 text-red-500 hover:text-red-700 text-xs"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                        Hapus
-                      </button>
-                    </td>
+          <>
+            <div className="overflow-x-auto">
+              <table className="w-full text-sm">
+                <thead>
+                  <tr className="border-b border-slate-100 text-left text-slate-500">
+                    <th className="pb-2 pr-3 font-medium">Kecamatan</th>
+                    <th className="pb-2 pr-3 font-medium">Kelurahan</th>
+                    <th className="pb-2 pr-3 font-medium">RW</th>
+                    <th className="pb-2 pr-3 font-medium">RT</th>
+                    <th className="pb-2 pr-3 font-medium">TPS</th>
+                    <th className="pb-2 pr-3 font-medium">Nama TPS</th>
+                    <th className="pb-2 pr-3 font-medium">Alamat</th>
+                    <th className="pb-2 font-medium text-right">Aksi</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+                </thead>
+                <tbody>
+                  {rows.map((r) => (
+                    <tr key={r.id} className="border-b border-slate-50">
+                      <td className="py-2 pr-3 whitespace-nowrap">{r.kecamatan}</td>
+                      <td className="py-2 pr-3">{r.kelurahan}</td>
+                      <td className="py-2 pr-3">{r.rw}</td>
+                      <td className="py-2 pr-3">{r.rt}</td>
+                      <td className="py-2 pr-3 font-medium">{r.tps}</td>
+                      <td className="py-2 pr-3 text-xs text-slate-500">{r.nama_tps || "—"}</td>
+                      <td className="py-2 pr-3 text-xs text-slate-500 max-w-56 truncate">
+                        {r.alamat || "—"}
+                      </td>
+                      <td className="py-2 text-right">
+                        <button
+                          onClick={() => handleDelete(r)}
+                          className="inline-flex items-center gap-1 text-red-500 hover:text-red-700 text-xs"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                          Hapus
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+
+            {/* Navigasi halaman */}
+            <div className="mt-4 flex flex-col sm:flex-row items-center justify-between gap-3">
+              <p className="text-xs text-slate-500">
+                Menampilkan {startRow}–{endRow} dari {totalCount} TPS
+              </p>
+              <div className="flex items-center gap-2">
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => goToPage(page - 1)}
+                  disabled={page <= 1}
+                >
+                  <ChevronLeft className="h-4 w-4" />
+                  Sebelumnya
+                </Button>
+                <span className="text-xs text-slate-500">
+                  {page} / {totalPages}
+                </span>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => goToPage(page + 1)}
+                  disabled={page >= totalPages}
+                >
+                  Berikutnya
+                  <ChevronRight className="h-4 w-4" />
+                </Button>
+              </div>
+            </div>
+          </>
         )}
       </Card>
     </div>
