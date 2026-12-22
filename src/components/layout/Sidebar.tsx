@@ -30,6 +30,7 @@ const navItems = [
   { href: "/import", label: "Import Data", icon: Upload, adminOnly: true },
   { href: "/manajemen-relawan", label: "Manajemen Relawan", icon: UserCog, adminOnly: true },
   { href: "/manajemen-pengguna", label: "Manajemen Pengguna", icon: ShieldCheck, adminOnly: true },
+  { href: "/data-wilayah", label: "Data Wilayah", icon: MapPin, adminOnly: true },
 ];
 
 export default function Sidebar({ profile }: { profile: Profile }) {
