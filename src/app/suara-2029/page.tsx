@@ -19,7 +19,7 @@ export default async function Suara2029Page() {
 
   const { data: wilayah } = await supabase
     .from("wilayah_tps")
-    .select("id, kecamatan, kelurahan, rw, rt, tps, nama_tps")
+    .select("id, kecamatan, kelurahan, rw, rt, tps, nama_tps, alamat")
     .order("kecamatan")
     .order("kelurahan")
     .order("rw")
