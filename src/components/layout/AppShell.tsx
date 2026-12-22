@@ -1,18 +1,10 @@
-import { Profile } from "@/types";
-import Sidebar from "./Sidebar";
+import { ReactNode } from "react";
 
-export default function AppShell({
-  profile,
-  children,
-}: {
-  profile: Profile;
-  children: React.ReactNode;
-}) {
+export default function AppShell({ children }: { children: ReactNode }) {
   return (
-    <div className="min-h-screen bg-slate-50">
-      <Sidebar profile={profile} />
-      <main className="lg:pl-64 pt-14 lg:pt-0">
-        <div className="px-4 py-6 max-w-7xl mx-auto">{children}</div>
+    <div className="min-h-screen bg-gray-50">
+      <main className="container mx-auto px-4 py-8">
+        {children}
       </main>
     </div>
   );
