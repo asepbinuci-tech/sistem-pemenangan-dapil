@@ -29,6 +29,34 @@ interface Props {
   wilayahList: { kecamatan: string; kelurahan: string; rw: string; rt: string; tps: string }[];
 }
 
+const PAGE_SIZE = 1000;
+
+// Ambil semua baris secara per-halaman (Supabase membatasi 1.000 baris per query),
+// sehingga tidak ada permintaan berukuran besar yang berakhir error 500.
+async function collectRows(builder: () => any) {
+  const all: any[] = [];
+  let from = 0;
+  for (;;) {
+    const { data, error } = await builder().range(from, from + PAGE_SIZE - 1);
+    if (error || !data || data.length === 0) break;
+    all.push(...data);
+    if (data.length < PAGE_SIZE) break;
+    from += PAGE_SIZE;
+  }
+  return all;
+}
+
+// Terapkan filter wilayah langsung pada relasi wilayah_tps (tanpa mengirim
+// ribuan id di URL query).
+function applyWilayahFilter(q: any, prefix: string, filter: FilterWilayah) {
+  if (filter.kecamatan) q = q.eq(`${prefix}.kecamatan`, filter.kecamatan);
+  if (filter.kelurahan) q = q.eq(`${prefix}.kelurahan`, filter.kelurahan);
+  if (filter.rw) q = q.eq(`${prefix}.rw`, filter.rw);
+  if (filter.rt) q = q.eq(`${prefix}.rt`, filter.rt);
+  if (filter.tps) q = q.eq(`${prefix}.tps`, filter.tps);
+  return q;
+}
+
 export default function DashboardClient({ profile, wilayahList }: Props) {
   const supabase = createClient();
   const [filter, setFilter] = useState<FilterWilayah>({});
@@ -110,69 +138,67 @@ export default function DashboardClient({ profile, wilayahList }: Props) {
       });
       if (proy && proy[0]) setProyeksi(proy[0]);
 
-      // Suara historis - ambil wilayah_tps_id dulu
-      let wilayahQuery = supabase.from("wilayah_tps").select("id");
-      if (filter.kecamatan) wilayahQuery = wilayahQuery.eq("kecamatan", filter.kecamatan);
-      if (filter.kelurahan) wilayahQuery = wilayahQuery.eq("kelurahan", filter.kelurahan);
-      if (filter.rw) wilayahQuery = wilayahQuery.eq("rw", filter.rw);
-      if (filter.rt) wilayahQuery = wilayahQuery.eq("rt", filter.rt);
-      if (filter.tps) wilayahQuery = wilayahQuery.eq("tps", filter.tps);
+      // 2019 — filter wilayah diterapkan langsung di relasi, ambil per halaman
+      const h2019 = await collectRows(() =>
+        applyWilayahFilter(
+          supabase
+            .from("suara_historis")
+            .select(
+              "suara_partai, suara_caleg, total_suara_sah, wilayah_tps!inner(kecamatan, kelurahan, rw, rt, tps)"
+            )
+            .eq("tahun", 2019),
+          "wilayah_tps",
+          filter
+        )
+      );
+      setSuara2019({
+        partai: h2019.reduce((s, r) => s + (r.suara_partai?.PKS || 0), 0),
+        caleg: h2019.reduce((s, r) => s + (r.suara_caleg?.caleg_pks || 0), 0),
+        total: h2019.reduce((s, r) => s + (r.total_suara_sah || 0), 0),
+      });
 
-      const { data: wilayahIds } = await wilayahQuery;
-      const ids = (wilayahIds || []).map((w) => w.id);
+      // 2024
+      const h2024 = await collectRows(() =>
+        applyWilayahFilter(
+          supabase
+            .from("suara_historis")
+            .select(
+              "suara_partai, suara_caleg, total_suara_sah, wilayah_tps!inner(kecamatan, kelurahan, rw, rt, tps)"
+            )
+            .eq("tahun", 2024),
+          "wilayah_tps",
+          filter
+        )
+      );
+      setSuara2024({
+        partai: h2024.reduce((s, r) => s + (r.suara_partai?.PKS || 0), 0),
+        caleg: h2024.reduce((s, r) => s + (r.suara_caleg?.caleg_pks || 0), 0),
+        total: h2024.reduce((s, r) => s + (r.total_suara_sah || 0), 0),
+      });
 
-      if (ids.length > 0) {
-        // 2019
-        const { data: h2019 } = await supabase
-          .from("suara_historis")
-          .select("suara_partai, suara_caleg, total_suara_sah")
-          .eq("tahun", 2019)
-          .in("wilayah_tps_id", ids);
+      // Entri 2029
+      const s2029 = await collectRows(() =>
+        applyWilayahFilter(
+          supabase
+            .from("suara_2029")
+            .select(
+              "suara_caleg_pks, suara_partai_pks, total_suara_sah, wilayah_tps!inner(kecamatan, kelurahan, rw, rt, tps)"
+            ),
+          "wilayah_tps",
+          filter
+        )
+      );
+      setSuara2029Entri({
+        caleg: s2029.reduce((s, r) => s + (r.suara_caleg_pks || 0), 0),
+        partai: s2029.reduce((s, r) => s + (r.suara_partai_pks || 0), 0),
+        total: s2029.reduce((s, r) => s + (r.total_suara_sah || 0), 0),
+      });
 
-        if (h2019) {
-          setSuara2019({
-            partai: h2019.reduce((s, r) => s + (r.suara_partai?.PKS || 0), 0),
-            caleg: h2019.reduce((s, r) => s + (r.suara_caleg?.caleg_pks || 0), 0),
-            total: h2019.reduce((s, r) => s + (r.total_suara_sah || 0), 0),
-          });
-        }
-
-        // 2024
-        const { data: h2024 } = await supabase
-          .from("suara_historis")
-          .select("suara_partai, suara_caleg, total_suara_sah")
-          .eq("tahun", 2024)
-          .in("wilayah_tps_id", ids);
-
-        if (h2024) {
-          setSuara2024({
-            partai: h2024.reduce((s, r) => s + (r.suara_partai?.PKS || 0), 0),
-            caleg: h2024.reduce((s, r) => s + (r.suara_caleg?.caleg_pks || 0), 0),
-            total: h2024.reduce((s, r) => s + (r.total_suara_sah || 0), 0),
-          });
-        }
-
-        // Entri 2029
-        const { data: s2029 } = await supabase
-          .from("suara_2029")
-          .select("suara_caleg_pks, suara_partai_pks, total_suara_sah")
-          .in("wilayah_tps_id", ids);
-
-        if (s2029) {
-          setSuara2029Entri({
-            caleg: s2029.reduce((s, r) => s + (r.suara_caleg_pks || 0), 0),
-            partai: s2029.reduce((s, r) => s + (r.suara_partai_pks || 0), 0),
-            total: s2029.reduce((s, r) => s + (r.total_suara_sah || 0), 0),
-          });
-        }
-      } else {
-        setSuara2019({ partai: 0, caleg: 0, total: 0 });
-        setSuara2024({ partai: 0, caleg: 0, total: 0 });
-        setSuara2029Entri({ caleg: 0, partai: 0, total: 0 });
-      }
-
-      // Kegiatan
-      let kegQuery = supabase.from("kegiatan_lapangan").select("*").order("tanggal", { ascending: false });
+      // Kegiatan — tabel ini menyimpan kolom wilayah sendiri, dibatasi 20 baris terbaru
+      let kegQuery = supabase
+        .from("kegiatan_lapangan")
+        .select("*")
+        .order("tanggal", { ascending: false });
       if (filter.kecamatan) kegQuery = kegQuery.eq("kecamatan", filter.kecamatan);
       if (filter.kelurahan) kegQuery = kegQuery.eq("kelurahan", filter.kelurahan);
       if (filter.rw) kegQuery = kegQuery.eq("rw", filter.rw);
