@@ -10,6 +10,7 @@ import {
   Vote,
   UserCog,
   Upload,
+  ShieldCheck,
   LogOut,
   Menu,
   X,
@@ -28,6 +29,7 @@ const navItems = [
   { href: "/suara-2029", label: "Entri Suara 2029", icon: Vote },
   { href: "/import", label: "Import Data", icon: Upload, adminOnly: true },
   { href: "/manajemen-relawan", label: "Manajemen Relawan", icon: UserCog, adminOnly: true },
+  { href: "/manajemen-pengguna", label: "Manajemen Pengguna", icon: ShieldCheck, adminOnly: true },
 ];
 
 export default function Sidebar({ profile }: { profile: Profile }) {
